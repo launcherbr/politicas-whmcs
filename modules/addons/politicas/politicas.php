@@ -6,14 +6,14 @@ if (!defined('WHMCS')) {
 
 use WHMCS\Database\Capsule;
 
-const POLITICAS_VERSION = '1.0.0';
+const POLITICAS_VERSION = '1.1.0';
 
 function politicas_config()
 {
     return array(
         'name' => 'Políticas e LGPD',
         'description' => 'Gerenciamento de políticas, preferências de cookies e solicitações LGPD.',
-        'author' => 'Launcher Tech',
+        'author' => 'Launcher',
         'version' => POLITICAS_VERSION,
         'language' => 'portuguese-br',
         'fields' => array(),
@@ -72,11 +72,25 @@ function politicas_ensure_schema()
         $schema->create('mod_politicas_documents', function ($table) {
             $table->increments('id');
             $table->string('slug', 32)->unique();
+            $table->string('page_slug', 32)->unique();
             $table->string('title', 191);
             $table->string('version', 32);
             $table->longText('content');
             $table->timestamps();
         });
+    }
+
+    if (!$schema->hasColumn('mod_politicas_documents', 'page_slug')) {
+        $schema->table('mod_politicas_documents', function ($table) {
+            $table->string('page_slug', 32)->nullable()->unique();
+        });
+    }
+
+    $documents = Capsule::table('mod_politicas_documents')->whereNull('page_slug')->get(array('id', 'slug'));
+    foreach ($documents as $document) {
+        Capsule::table('mod_politicas_documents')->where('id', $document->id)->update(array(
+            'page_slug' => $document->slug,
+        ));
     }
 
     if (!$schema->hasTable('mod_politicas_consents')) {
@@ -125,6 +139,7 @@ function politicas_seed_documents()
         if (!$exists) {
             Capsule::table('mod_politicas_documents')->insert(array(
                 'slug' => $slug,
+                'page_slug' => $slug,
                 'title' => $document['title'],
                 'version' => '1.0',
                 'content' => $document['content'],
@@ -210,11 +225,32 @@ function politicas_set_cookie_choice($choice)
 
 function politicas_clientarea($vars)
 {
+    politicas_ensure_schema();
+
     $documents = Capsule::table('mod_politicas_documents')->orderBy('id')->get();
     $documentMap = array();
+    $pageDocuments = array();
     foreach ($documents as $document) {
+        $displayContent = $document->content;
+        for ($decodePass = 0; $decodePass < 3; $decodePass++) {
+            $decodedContent = html_entity_decode($displayContent, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+            if ($decodedContent === $displayContent) {
+                break;
+            }
+            $displayContent = $decodedContent;
+        }
+        $document->display_content = $displayContent;
         $documentMap[$document->slug] = $document;
+        if (!empty($document->page_slug)) {
+            $pageDocuments[$document->page_slug] = $document;
+        }
     }
+
+    $policySlug = isset($_GET['policy']) && is_string($_GET['policy']) ? $_GET['policy'] : '';
+    $selectedDocument = $policySlug !== '' && isset($pageDocuments[$policySlug])
+        ? $pageDocuments[$policySlug]
+        : null;
+    $policyNotFound = $policySlug !== '' && !$selectedDocument;
 
     $message = '';
     $messageType = 'success';
@@ -320,13 +356,20 @@ function politicas_clientarea($vars)
     }
 
     return array(
-        'pagetitle' => 'Políticas e Privacidade',
-        'breadcrumb' => array('index.php?m=politicas' => 'Políticas e Privacidade'),
+        'pagetitle' => $selectedDocument ? $selectedDocument->title : 'Políticas e Privacidade',
+        'breadcrumb' => $selectedDocument
+            ? array(
+                'index.php?m=politicas' => 'Políticas e Privacidade',
+                'index.php?m=politicas&policy=' . rawurlencode($selectedDocument->page_slug) => $selectedDocument->title,
+            )
+            : array('index.php?m=politicas' => 'Políticas e Privacidade'),
         'templatefile' => 'clientarea',
         'requirelogin' => false,
         'forcessl' => true,
         'vars' => array(
-            'documents' => $documentMap,
+            'documents' => $pageDocuments,
+            'selectedDocument' => $selectedDocument,
+            'policyNotFound' => $policyNotFound,
             'message' => $message,
             'messageType' => $messageType,
             'loggedIn' => $loggedIn,
@@ -341,6 +384,8 @@ function politicas_clientarea($vars)
 
 function politicas_output($vars)
 {
+    politicas_ensure_schema();
+
     $tab = isset($_GET['tab']) && is_string($_GET['tab']) ? $_GET['tab'] : 'documents';
     $allowedTabs = array('documents', 'consents', 'requests');
     if (!in_array($tab, $allowedTabs, true)) {
@@ -356,18 +401,26 @@ function politicas_output($vars)
         } else {
             $action = isset($_POST['action']) && is_string($_POST['action']) ? $_POST['action'] : '';
             if ($action === 'save_document') {
-                $slug = isset($_POST['slug']) && is_string($_POST['slug']) ? $_POST['slug'] : '';
+                $documentId = isset($_POST['document_id']) ? (int) $_POST['document_id'] : 0;
+                $pageSlug = isset($_POST['page_slug']) && is_string($_POST['page_slug']) ? trim($_POST['page_slug']) : '';
                 $title = isset($_POST['title']) && is_string($_POST['title']) ? trim($_POST['title']) : '';
                 $version = isset($_POST['version']) && is_string($_POST['version']) ? trim($_POST['version']) : '';
                 $content = isset($_POST['content']) && is_string($_POST['content']) ? trim($_POST['content']) : '';
-                if (!in_array($slug, array('privacy', 'terms', 'cookies'), true)) {
-                    $notice = 'Tipo de política inválido.';
+                if ($documentId < 1 || !preg_match('/^[a-z0-9]+(?:-[a-z0-9]+)*$/D', $pageSlug) || strlen($pageSlug) > 32) {
+                    $notice = 'Informe um slug válido, usando letras minúsculas, números e hífens (máximo de 32 caracteres).';
                     $noticeType = 'danger';
                 } elseif ($title === '' || strlen($title) > 191 || $version === '' || strlen($version) > 32 || strlen($content) > 100000) {
                     $notice = 'Informe um título e uma versão (máximo de 32 caracteres). O conteúdo pode ter até 100.000 caracteres.';
                     $noticeType = 'danger';
+                } elseif (!Capsule::table('mod_politicas_documents')->where('id', $documentId)->exists()) {
+                    $notice = 'Política não encontrada.';
+                    $noticeType = 'danger';
+                } elseif (Capsule::table('mod_politicas_documents')->where('page_slug', $pageSlug)->where('id', '<>', $documentId)->exists()) {
+                    $notice = 'Este slug já está sendo usado por outra política.';
+                    $noticeType = 'danger';
                 } else {
-                    Capsule::table('mod_politicas_documents')->where('slug', $slug)->update(array(
+                    Capsule::table('mod_politicas_documents')->where('id', $documentId)->update(array(
+                        'page_slug' => $pageSlug,
                         'title' => $title,
                         'version' => $version,
                         'content' => $content,
@@ -418,9 +471,10 @@ function politicas_output($vars)
             echo '<div class="panel-heading"><strong>' . politicas_escape($document->title) . '</strong></div><div class="panel-body">';
             echo '<input type="hidden" name="csrf_token" value="' . $csrf . '">';
             echo '<input type="hidden" name="action" value="save_document">';
-            echo '<input type="hidden" name="slug" value="' . politicas_escape($document->slug) . '">';
-            echo '<div class="row"><div class="col-md-8"><label>Título</label><input class="form-control" name="title" maxlength="191" required value="' . politicas_escape($document->title) . '"></div>';
-            echo '<div class="col-md-4"><label>Versão</label><input class="form-control" name="version" maxlength="32" required value="' . politicas_escape($document->version) . '"></div></div>';
+            echo '<input type="hidden" name="document_id" value="' . (int) $document->id . '">';
+            echo '<div class="row"><div class="col-md-4"><label>Slug da página</label><input class="form-control" name="page_slug" maxlength="32" pattern="[a-z0-9]+(-[a-z0-9]+)*" required value="' . politicas_escape($document->page_slug) . '"><p class="help-block">URL: index.php?m=politicas&amp;policy=' . politicas_escape($document->page_slug) . '</p></div>';
+            echo '<div class="col-md-5"><label>Título</label><input class="form-control" name="title" maxlength="191" required value="' . politicas_escape($document->title) . '"></div>';
+            echo '<div class="col-md-3"><label>Versão</label><input class="form-control" name="version" maxlength="32" required value="' . politicas_escape($document->version) . '"></div></div>';
             echo '<div style="margin-top:12px"><label>Conteúdo (texto simples)</label><textarea class="form-control" name="content" rows="8" maxlength="100000">' . politicas_escape($document->content) . '</textarea></div>';
             echo '<p class="help-block">Ao alterar o conteúdo de forma material, atualize a versão para que novos registros de aceite identifiquem o texto aplicável.</p>';
             echo '<button class="btn btn-primary" type="submit">Salvar política</button>';

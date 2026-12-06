@@ -1,26 +1,40 @@
 <div class="container">
-    <h1>Políticas e Privacidade</h1>
+    <h1>{if $selectedDocument}{$selectedDocument->title|escape}{else}Políticas e Privacidade{/if}</h1>
 
     {if $message}
         <div class="alert alert-{$messageType|escape}">{$message|escape}</div>
     {/if}
 
-    <ul class="nav nav-tabs" role="tablist">
+    {if $policyNotFound}
+        <div class="alert alert-warning">A política solicitada não foi encontrada.</div>
+    {/if}
+
+    <ul class="nav nav-tabs" role="tablist" style="display:flex;flex-wrap:wrap;gap:8px;list-style:none;margin:12px 0;padding:0">
+        <li role="presentation"><a href="{$moduleLink|escape}" style="display:inline-block;padding:8px 12px;border:1px solid #ddd;border-radius:4px;text-decoration:none">Todas as políticas</a></li>
         {foreach from=$documents item=document}
             <li role="presentation">
-                <a href="{$moduleLink|escape}&amp;policy={$document.slug|escape}">{$document.title|escape}</a>
+                <a href="{$moduleLink|escape}&amp;policy={$document->page_slug|escape}" style="display:inline-block;padding:8px 12px;border:1px solid #ddd;border-radius:4px;text-decoration:none">{$document->title|escape}</a>
             </li>
         {/foreach}
     </ul>
 
-    {foreach from=$documents item=document}
-        <section id="policy-{$document.slug|escape}" style="margin:24px 0">
-            <h2>{$document.title|escape} <small>versão {$document.version|escape}</small></h2>
-            <div class="well" style="white-space:normal">{$document.content|escape|nl2br}</div>
-        </section>
-    {/foreach}
+    {if !$policyNotFound}
+        {foreach from=$documents item=document}
+            {if !$selectedDocument or $selectedDocument->page_slug eq $document->page_slug}
+                <section id="policy-{$document->page_slug|escape}" style="margin:24px 0">
+                    {if $selectedDocument}
+                        <p><small>Versão {$document->version|escape}</small></p>
+                    {else}
+                        <h2>{$document->title|escape} <small>versão {$document->version|escape}</small></h2>
+                    {/if}
+                    <div class="well" style="white-space:normal">{$document->display_content|escape|nl2br}</div>
+                </section>
+            {/if}
+        {/foreach}
+    {/if}
 
-    {if $loggedIn}
+    {if !$selectedDocument and !$policyNotFound}
+      {if $loggedIn}
         <section style="margin:32px 0">
             <h2>Preferências de cookies</h2>
             <p>Você pode alterar sua escolha a qualquer momento. A alteração registra novas preferências, mas não bloqueia sozinha cookies ou scripts de terceiros.</p>
@@ -63,7 +77,7 @@
                 <h3>Solicitações recentes</h3>
                 <ul>
                     {foreach from=$requests item=request}
-                        <li>Solicitação #{$request.id}: {$request.status|escape} — {$request.created_at|escape}</li>
+                        <li>Solicitação #{$request->id}: {$request->status|escape} — {$request->created_at|escape}</li>
                     {/foreach}
                 </ul>
             {/if}
@@ -83,5 +97,6 @@
             </form>
         </section>
         <p><a href="clientarea.php">Entre na sua conta</a> para registrar o aceite de políticas ou solicitar remoção dos dados associados ao seu cadastro.</p>
+      {/if}
     {/if}
 </div>
